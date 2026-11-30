@@ -83,6 +83,11 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     deploy:
       resources:
         limits:
@@ -103,6 +108,7 @@ services:
       LOCAL_API_URL: http://telegram-bot-api:8081
       ALLOWED_USERS: ${ALLOWED_USERS}
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-1900}
+      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-2}
       TZ: ${TZ:-Asia/Riyadh}
     volumes:
       - ./downloads:/app/downloads
@@ -113,6 +119,11 @@ services:
     # as non-root with the sandbox enabled). File fetched in the next step.
     security_opt:
       - seccomp:./seccomp_profile.json
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     deploy:
       resources:
         limits:
@@ -164,6 +175,12 @@ ALLOWED_USERS=
 # Default: 1900 (leaves headroom under the 2 GB hard cap)
 MAX_FILE_SIZE_MB=1900
 
+# How many downloads may run at the same time across all users (1-10).
+# Each user can always run one at a time; extra jobs wait in a queue.
+# Raise only if you also raise the bot container's memory limit.
+# Default: 2
+MAX_CONCURRENT_DOWNLOADS=2
+
 # Timezone for displaying Snapchat story post timestamps in Telegram captions.
 # Use any IANA timezone name (https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
 # Examples: Asia/Riyadh, Europe/London, America/New_York, UTC
@@ -198,7 +215,7 @@ You should see:
 
 ```
 Using local Bot API: http://telegram-bot-api:8081
-Bot started (media-dl-bot v0.2.3).
+Bot started (media-dl-bot v0.3.0).
 ```
 
 Send `/start` to your bot in Telegram.
@@ -215,7 +232,8 @@ Quick reference for the variables in `.env`:
 | `API_ID` | ✅ | — | Telegram API ID from [my.telegram.org](https://my.telegram.org). |
 | `API_HASH` | ✅ | — | Telegram API hash from [my.telegram.org](https://my.telegram.org). |
 | `ALLOWED_USERS` | optional | *empty* | Comma-separated Telegram user IDs allowed to use the bot. Empty = open to everyone. |
-| `MAX_FILE_SIZE_MB` | optional | `1900` | Max file size to upload. Hard cap 2000 MB. |
+| `MAX_FILE_SIZE_MB` | optional | `1900` | Max file size to upload (1–2000 MB). |
+| `MAX_CONCURRENT_DOWNLOADS` | optional | `2` | Downloads running at once across all users (1–10). One per user; the rest queue. |
 | `TZ` | optional | `Asia/Riyadh` | IANA timezone for Snapchat story post timestamps in captions. |
 
 ---
@@ -249,6 +267,8 @@ docker compose up -d --pull always
 - Snapchat works for **public profiles only**.
 - The self-hosted Bot API container is what raises the upload limit from 50 MB to 2 GB.
 - Files are downloaded temporarily and deleted after sending.
+- Live streams are refused — send the link again once the stream has ended.
+- Invalid `.env` values stop the bot at startup with a clear message in `docker compose logs bot`.
 
 ## Contributing
 

@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-30
+
+Gap-closing release from a full code review: YouTube runtime support,
+concurrent processing, handler crash fixes, download/SSRF hardening, and
+a CI test suite.
+
+### Added
+- **Concurrent update processing.** One user's long download no longer blocks everyone else. Each user may run one job at a time (a second request gets a "please wait" notice), and at most `MAX_CONCURRENT_DOWNLOADS` jobs (new, default `2`, range 1–10) run globally — extra jobs queue and their status message says so. Keeps Chromium/ffmpeg inside the container's 2 GB cap.
+- **Startup config validation** (`config.py`). `ALLOWED_USERS`, `MAX_FILE_SIZE_MB` (now 1–2000), `MAX_CONCURRENT_DOWNLOADS` and `LOCAL_API_URL` are checked at startup; a bad value stops the bot with a one-line explanation instead of a traceback or silent misbehaviour.
+- **Test suite and CI** (`tests/`, `.github/workflows/ci.yml`). Ruff + pytest + a Docker build/smoke test run on every pull request and push to `main`, including Dependabot PRs.
+- **Dependabot now tracks Python dependencies** (weekly; `yt-dlp` in its own group), **Dockerfile base images** and the **compose `telegram-bot-api` image** (monthly), alongside the existing GitHub Actions updates.
+
+### Fixed
+- **YouTube downloads.** yt-dlp needs a JavaScript runtime plus the `yt-dlp-ejs` package to solve YouTube's challenges; the image had neither, leaving YouTube with missing formats or failed downloads. The image now ships Deno (`denoland/deno:bin-2.9.8`) and installs `yt-dlp[default]`.
+- **Edited messages and channel posts crashed the message handler** (`update.message` is `None` for them). Handlers are now registered for new messages only, and polling requests only `message` and `callback_query` updates.
+- **Live streams downloaded forever.** Live and upcoming streams are refused with a clear message, and yt-dlp now has a 30 s socket timeout so a stalled connection can't hang a job.
+- **Long titles failed the upload after the download finished.** Captions are trimmed to Telegram's 1024-unit limit (UTF-16 aware); titles in status messages are shortened too.
+- **Abandoned quality pickers were kept in memory forever.** They now expire after 10 minutes.
+- **Snapchat picker error alerts never appeared** ("Couldn't load that page", "Invalid button"): the callback was answered twice and Telegram rejected the second answer. Every path now answers exactly once.
+- **Snapchat grid no longer deleted mid-download** by the expiry watchdog, and Close is deferred while a download from it is running.
+- **Downloaded files kept the server's old modification time**, which could let the stale-file sweep delete a fresh file before upload once jobs run concurrently (`updatetime` disabled).
+
+### Security
+- **Picker menus are bound to the user who opened them**, so in group chats another member can no longer drive someone else's quality or Snapchat menu.
+- **Quality callbacks only accept format IDs that were actually offered.** Callback data can be forged by a modified client; arbitrary yt-dlp format selectors are now rejected.
+- **Snapchat fetches re-validate every redirect hop** against the media-host allowlist (aiohttp previously followed redirects automatically, bypassing the SSRF allowlist). Grid thumbnails are capped at 5 MB and 4096×4096 px before decoding (decompression-bomb guard); partial snap files are removed on failure.
+- **Releases only publish from version tags.** A manual workflow run no longer pushes an untagged `main` build as `latest`; it now performs a test build only. Tagged releases fail fast if the tag doesn't match the `pyproject.toml` version.
+- **Base images pinned by digest** (`ubuntu:24.04`, `denoland/deno`).
+
+### Changed
+- `bot.log` rotates at 10 MB (3 backups), and both compose services rotate Docker's json-file logs (10 MB × 3). If the log directory isn't writable the bot logs to stdout instead of crashing.
+- Token redaction strips surrounding whitespace from `BOT_TOKEN` and ignores implausibly short values.
+
 ## [0.2.3] - 2026-10-11
 
 ### Security
