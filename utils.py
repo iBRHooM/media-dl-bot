@@ -8,6 +8,8 @@ import time
 import logging
 from pathlib import Path
 
+from config import parse_max_file_size_mb
+
 logger = logging.getLogger(__name__)
 
 # Any file in the downloads dir older than this is debris from a crash or
@@ -73,6 +75,30 @@ def sizeof_fmt(num_bytes: float | None) -> str:
     return f"{size:.1f} TB"
 
 
+def truncate_text(text: str, max_units: int) -> str:
+    """
+    Shorten text to fit a Telegram length limit, appending "…" when cut.
+
+    Telegram counts message/caption length in UTF-16 code units, so an
+    emoji outside the BMP costs 2. Counting Python characters would let a
+    title full of emoji overshoot the limit and fail the whole upload.
+    """
+    if max_units <= 0:
+        return ""
+    if len(text.encode("utf-16-le")) // 2 <= max_units:
+        return text
+    budget = max_units - 1  # room for the ellipsis
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        cost = 2 if ord(ch) > 0xFFFF else 1
+        if used + cost > budget:
+            break
+        out.append(ch)
+        used += cost
+    return "".join(out).rstrip() + "…"
+
+
 def escape_markdown(text: str) -> str:
     """
     Escape Telegram legacy-Markdown special characters so user-supplied or
@@ -108,10 +134,12 @@ def get_downloads_dir() -> Path:
 def get_max_file_size_bytes() -> int:
     """
     Upload/download size limit in bytes, from the MAX_FILE_SIZE_MB env var
-    (default 1900). Shared by the upload check in main.py and the
-    pre-download caps in downloader.py / snapchat.py so they can't drift.
+    (default 1900, validated in config.py). Shared by the upload check in
+    main.py and the pre-download caps in downloader.py / snapchat.py so
+    they can't drift. Read per call (not cached at import) so a bad value
+    surfaces as a clean startup error rather than an import crash.
     """
-    return int(os.environ.get("MAX_FILE_SIZE_MB", 1900)) * 1024 * 1024
+    return parse_max_file_size_mb() * 1024 * 1024
 
 
 def cleanup_stale_downloads(

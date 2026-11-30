@@ -37,6 +37,9 @@ venv/
 # Local tooling config (not for the image or its build context)
 .claude/
 
+# Tests (not needed in image)
+tests/
+
 # Documentation / project files (not needed in image)
 CHANGELOG.md
 CLAUDE.md

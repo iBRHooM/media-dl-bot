@@ -29,7 +29,9 @@ import io
 import json
 import logging
 import uuid
-from urllib.parse import urlparse
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+from urllib.parse import urljoin, urlparse
 import aiohttp
 import aiofiles
 from PIL import Image, ImageDraw, ImageFont
@@ -42,11 +44,6 @@ from utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Snaps larger than this can never be sent to Telegram anyway, so stop
-# streaming (and delete the partial file) once the cap is crossed instead
-# of writing the whole thing to disk first.
-MAX_FILE_SIZE_BYTES = get_max_file_size_bytes()
 
 # Try @username first (current canonical), fall back to /add/username (legacy
 # but still valid as a redirect target).
@@ -79,6 +76,62 @@ def _is_allowed_media_url(url: str) -> bool:
     return host in _ALLOWED_MEDIA_HOSTS or host.endswith(
         _ALLOWED_MEDIA_HOST_SUFFIXES
     )
+
+
+# Redirects are followed manually so every hop is re-checked against the
+# allowlist above — aiohttp's automatic redirect handling would happily
+# follow an allowlisted CDN URL to an internal address (SSRF bypass).
+MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+# Grid thumbnails are ~256px images, normally tens of KB. Anything far
+# beyond these limits is not a real thumbnail: the byte cap bounds memory
+# for the download, the pixel cap blocks decompression bombs (a tiny file
+# that declares enormous dimensions) before Pillow decodes it.
+MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+MAX_THUMBNAIL_PIXELS = 4096 * 4096
+
+
+def _resolve_redirect(current_url: str, location: str | None) -> str | None:
+    """
+    Resolve a redirect Location against the current URL and return it
+    only if the target is itself an allowlisted media URL; else None.
+    """
+    if not location:
+        return None
+    target = urljoin(current_url, location)
+    return target if _is_allowed_media_url(target) else None
+
+
+class MediaFetchError(Exception):
+    """A media/thumbnail URL could not be fetched safely."""
+
+
+@asynccontextmanager
+async def _open_media(
+    session: "aiohttp.ClientSession", url: str, timeout_seconds: float
+) -> AsyncIterator["aiohttp.ClientResponse"]:
+    """
+    GET an allowlisted media URL, following redirects manually so each
+    hop is validated. Yields the final response (any status except a
+    redirect). Raises MediaFetchError for a disallowed URL or hop, or
+    too many redirects.
+    """
+    if not _is_allowed_media_url(url):
+        raise MediaFetchError(f"refusing non-allowlisted URL {url[:100]}")
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    for _ in range(MAX_REDIRECTS + 1):
+        async with session.get(url, timeout=timeout, allow_redirects=False) as resp:
+            if resp.status not in _REDIRECT_STATUSES:
+                yield resp
+                return
+            next_url = _resolve_redirect(url, resp.headers.get("Location"))
+        if next_url is None:
+            raise MediaFetchError(
+                f"refusing redirect from {url[:100]} to a non-allowlisted host"
+            )
+        url = next_url
+    raise MediaFetchError(f"too many redirects for {url[:100]}")
 
 
 def _classify_snap(snap: dict) -> str:
@@ -400,10 +453,9 @@ async def _download_single_snap(
         downloads_dir / f"snap_{unique}_{username}_{media_type}_{index}.{ext}"
     )
 
+    max_bytes = get_max_file_size_bytes()
     try:
-        async with session.get(
-            url, timeout=aiohttp.ClientTimeout(total=60)
-        ) as resp:
+        async with _open_media(session, url, timeout_seconds=60) as resp:
             if resp.status != 200:
                 logger.warning(
                     f"Failed to download story item {index}: "
@@ -414,20 +466,20 @@ async def _download_single_snap(
             # actual bytes while streaming (servers can omit or lie about
             # Content-Length). Disk-fill guard — oversized snaps could
             # never be sent to Telegram anyway.
-            if resp.content_length and resp.content_length > MAX_FILE_SIZE_BYTES:
+            if resp.content_length and resp.content_length > max_bytes:
                 logger.warning(
                     f"Skipping story item {index}: declared size "
-                    f"{resp.content_length} exceeds cap {MAX_FILE_SIZE_BYTES}"
+                    f"{resp.content_length} exceeds cap {max_bytes}"
                 )
                 return None
             written = 0
             async with aiofiles.open(filename, "wb") as f:
                 async for chunk in resp.content.iter_chunked(1024 * 64):
                     written += len(chunk)
-                    if written > MAX_FILE_SIZE_BYTES:
+                    if written > max_bytes:
                         logger.warning(
                             f"Aborting story item {index}: stream exceeded "
-                            f"cap {MAX_FILE_SIZE_BYTES}"
+                            f"cap {max_bytes}"
                         )
                         try:
                             filename.unlink(missing_ok=True)
@@ -439,6 +491,11 @@ async def _download_single_snap(
         return (str(filename), media_type, index, total, timestamp)
     except Exception as e:
         logger.warning(f"Failed to download story item {index}: {e}")
+        # Don't leave a partial file behind for the stale sweep to find.
+        try:
+            filename.unlink(missing_ok=True)
+        except OSError:
+            pass
         return None
 
 
@@ -509,13 +566,23 @@ async def _fetch_thumbnail_bytes(
     if not url:
         return None
     try:
-        async with session.get(
-            url, timeout=aiohttp.ClientTimeout(total=15)
-        ) as resp:
+        async with _open_media(session, url, timeout_seconds=15) as resp:
             if resp.status != 200:
                 logger.warning(f"Thumbnail HTTP {resp.status} for {url[:80]}")
                 return None
-            return await resp.read()
+            if resp.content_length and resp.content_length > MAX_THUMBNAIL_BYTES:
+                logger.warning(
+                    f"Thumbnail too large ({resp.content_length} bytes) "
+                    f"for {url[:80]}"
+                )
+                return None
+            buf = bytearray()
+            async for chunk in resp.content.iter_chunked(64 * 1024):
+                buf.extend(chunk)
+                if len(buf) > MAX_THUMBNAIL_BYTES:
+                    logger.warning(f"Thumbnail exceeded size cap for {url[:80]}")
+                    return None
+            return bytes(buf)
     except Exception as e:
         logger.warning(f"Thumbnail fetch failed for {url[:80]}: {e}")
         return None
@@ -593,7 +660,15 @@ def _build_grid_image(
 
         if thumb_bytes:
             try:
-                thumb = Image.open(io.BytesIO(thumb_bytes)).convert("RGB")
+                thumb = Image.open(io.BytesIO(thumb_bytes))
+                # Image.open only parses the header — check the declared
+                # dimensions before decoding pixels into memory.
+                if thumb.width * thumb.height > MAX_THUMBNAIL_PIXELS:
+                    raise ValueError(
+                        f"thumbnail dimensions {thumb.width}x{thumb.height} "
+                        f"exceed the {MAX_THUMBNAIL_PIXELS}-pixel cap"
+                    )
+                thumb = thumb.convert("RGB")
                 # Cover the cell — preserve aspect, crop excess.
                 thumb_ratio = thumb.width / thumb.height
                 cell_ratio = CELL_W / CELL_H

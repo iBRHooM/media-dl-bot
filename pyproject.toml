@@ -26,11 +26,23 @@ classifiers = [
 ]
 dependencies = [
     "python-telegram-bot==22.7",
-    "yt-dlp==2026.7.4",
+    # [default] pulls yt-dlp-ejs (pinned by yt-dlp itself to the matching
+    # release), which together with the Deno runtime in the image solves
+    # YouTube's JavaScript challenges. Without it YouTube formats are
+    # missing or downloads fail.
+    "yt-dlp[default]==2026.7.4",
     "playwright==1.61.0",
     "aiohttp==3.14.3",
     "aiofiles==24.1.0",
     "Pillow==12.3.0",
+]
+
+[project.optional-dependencies]
+# Test/lint tooling for CI and local development — never installed in the
+# production image (the Dockerfile runs a plain `pip install .`).
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.5",
 ]
 
 [project.urls]
@@ -43,5 +55,18 @@ Changelog = "https://github.com/iBRHooM/media-dl-bot/blob/main/CHANGELOG.md"
 media-dl-bot = "main:main"
 
 [tool.setuptools]
-# Flat layout: ship the four top-level Python modules as the package contents.
-py-modules = ["main", "downloader", "snapchat", "utils"]
+# Flat layout: ship the top-level Python modules as the package contents.
+py-modules = ["main", "config", "downloader", "snapchat", "utils"]
+
+[tool.pytest.ini_options]
+# Flat layout: make the top-level modules importable from tests/.
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Correctness-focused: pyflakes (F) plus pycodestyle errors that indicate
+# real bugs (E4/E7/E9). Pinned explicitly so a ruff upgrade can't widen it.
+select = ["E4", "E7", "E9", "F"]

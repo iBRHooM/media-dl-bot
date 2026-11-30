@@ -22,19 +22,60 @@ logger = logging.getLogger(__name__)
 # All other supported platforms (TikTok, Instagram) auto-pick the best stream.
 QUALITY_PICKER_PLATFORMS = {"youtube", "facebook", "twitch", "twitter"}
 
-# Files larger than this can never be sent to Telegram anyway (main.py
-# rejects them after download), so make yt-dlp refuse/abort the download
-# up front instead of filling the disk first.
-MAX_FILE_SIZE_BYTES = get_max_file_size_bytes()
+# Network stall timeout for yt-dlp (seconds). Without it a dead connection
+# can hang a download thread indefinitely, holding a job slot forever.
+SOCKET_TIMEOUT_SECONDS = 30
+
+# yt-dlp `live_status` values that mean "still streaming" — downloading
+# these never finishes on its own, so they are refused up front.
+_LIVE_STATUSES = {"is_live", "is_upcoming"}
+
+
+class UnsupportedMediaError(Exception):
+    """The URL resolved to media this bot deliberately refuses (e.g. live)."""
+
+
+def _base_ydl_opts() -> dict:
+    """Options shared by format probing and downloading."""
+    return {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        # See fetch_formats for why playlist_items is needed on top of
+        # noplaylist (Twitter quote-tweets).
+        "playlist_items": "1",
+        "socket_timeout": SOCKET_TIMEOUT_SECONDS,
+    }
+
+
+def _unwrap_playlist(info: dict) -> dict:
+    """If an extractor still returned a playlist, use its first entry."""
+    if info.get("_type") == "playlist":
+        entries = info.get("entries") or []
+        if entries:
+            return entries[0]
+    return info
+
+
+def _reject_live(info: dict) -> None:
+    """Raise UnsupportedMediaError for live or not-yet-started streams."""
+    if info.get("is_live") or info.get("live_status") in _LIVE_STATUSES:
+        raise UnsupportedMediaError(
+            "Live streams aren't supported. Send the link again once the "
+            "stream has ended and the VOD is available."
+        )
 
 
 def _build_ydl_opts(output_template: str, format_id: Optional[str] = None) -> dict:
     """Build yt-dlp options."""
     opts = {
+        **_base_ydl_opts(),
         "outtmpl": output_template,
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
+        # Keep mtime = time of download. By default yt-dlp copies the
+        # server's Last-Modified date onto the file, which can be years
+        # old — and cleanup_stale_downloads() (run at the start of every
+        # job, now concurrently) would delete it before it is uploaded.
+        "updatetime": False,
         # Skip/abort downloads that exceed the Telegram upload limit
         # instead of downloading them fully and rejecting at upload time
         # (disk-fill guard). Checked against declared sizes before
@@ -42,12 +83,7 @@ def _build_ydl_opts(output_template: str, format_id: Optional[str] = None) -> di
         # video+audio this applies per stream, so the merged result can
         # slightly exceed it — main.py's post-download check remains the
         # authoritative upload gate.
-        "max_filesize": MAX_FILE_SIZE_BYTES,
-        # `noplaylist` doesn't always cover Twitter quote-tweets where both
-        # the outer tweet and the quoted tweet have video — yt-dlp may still
-        # treat them as a 2-entry playlist. `playlist_items='1'` forces
-        # only the first entry (the outer tweet's video) to be downloaded.
-        "playlist_items": "1",
+        "max_filesize": get_max_file_size_bytes(),
         "merge_output_format": "mp4",
         # Twitter's `http-*` format variants ship as progressive mp4 but with
         # `ext=NA` because yt-dlp can't probe the codec without downloading.
@@ -117,27 +153,19 @@ async def fetch_formats(url: str) -> tuple[list[dict], str, int]:
         # playlist dict (no top-level `formats` field), our format scan
         # finds nothing, and we fall through to the auto-best path —
         # exactly the bug that caused v0.1.4 to still fail on quote-tweets.
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-            "playlist_items": "1",
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(_base_ydl_opts()) as ydl:
             info = ydl.extract_info(url, download=False)
             # If we still got a playlist back (some extractors ignore both
             # noplaylist and playlist_items), unwrap to the first entry.
-            if info.get("_type") == "playlist":
-                entries = info.get("entries") or []
-                if entries:
-                    info = entries[0]
-            return info
+            return _unwrap_playlist(info)
 
     try:
         info = await loop.run_in_executor(None, _fetch)
     except Exception as e:
         logger.error(f"Failed to fetch formats for {url}: {e}")
         raise
+
+    _reject_live(info)
 
     formats = info.get("formats", [])
     title = info.get("title", "Unknown")
@@ -241,7 +269,12 @@ async def download_media(url: str, format_id: Optional[str] = None) -> tuple[str
 
     def _download():
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+            # Resolve metadata first so live streams are refused before a
+            # single byte is written (an endless download would otherwise
+            # hold a job slot and grow until the size cap), then download.
+            info = ydl.extract_info(url, download=False)
+            _reject_live(_unwrap_playlist(info))
+            info = _unwrap_playlist(ydl.process_ie_result(info, download=True))
             fallback = ydl.prepare_filename(info)
             path = _resolve_downloaded_path(
                 info,
@@ -260,6 +293,8 @@ async def download_media(url: str, format_id: Optional[str] = None) -> tuple[str
         file_path, title = await loop.run_in_executor(None, _download)
         logger.info(f"Downloaded: {file_path} ({title})")
         return file_path, title
+    except UnsupportedMediaError:
+        raise
     except Exception as e:
         logger.error(f"Download failed for {url}: {e}")
         raise

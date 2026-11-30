@@ -3,7 +3,17 @@
 # requires-python). Firefox and WebKit, which the Playwright base bundled
 # but this bot never uses (snapchat.py uses chromium.launch only), are no
 # longer installed — dropping them roughly halved the image.
-FROM ubuntu:24.04
+#
+# Both base images are pinned to multi-arch (amd64 + arm64) manifest-list
+# digests for reproducible builds; Dependabot (docker ecosystem) proposes
+# digest bumps, e.g. for Ubuntu security rebuilds.
+
+# Deno: the JavaScript runtime yt-dlp uses (with the yt-dlp-ejs package)
+# to solve YouTube's JS challenges. Only the single static-ish binary is
+# copied out of this stage.
+FROM denoland/deno:bin-2.9.8@sha256:b507583d3c68ba69f3ed2ce5969ae5b8b70f43421c781279c7aea06435263543 AS deno
+
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 # OCI image labels (recognized by GHCR / Docker Hub for source linking)
 LABEL org.opencontainers.image.source="https://github.com/iBRHooM/media-dl-bot"
@@ -24,6 +34,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-venv ca-certificates ffmpeg fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+
+# yt-dlp finds `deno` on PATH automatically.
+COPY --from=deno /deno /usr/local/bin/deno
 
 WORKDIR /app
 
