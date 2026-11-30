@@ -1,9 +1,10 @@
 version: 2
 
-# The release workflow's actions are pinned to commit SHAs (so a moving
-# `@vN` tag can never silently change what runs). Pinning trades "silently
-# updated" for "silently stale", so Dependabot watches for new releases and
-# opens a PR with the new SHA + version comment.
+# Everything that ships in the image is pinned (actions to commit SHAs,
+# Python deps to exact versions, base images to digests). Pinning trades
+# "silently updated" for "silently stale", so Dependabot watches each
+# ecosystem and opens a PR; ci.yml checks every such PR before merge.
+# Nothing is released automatically — merge, then tag as usual.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -21,4 +22,50 @@ updates:
       github-actions:
         patterns:
           - "*"
+    open-pull-requests-limit: 3
+
+  # Python dependencies pinned in pyproject.toml. Weekly, because yt-dlp
+  # ships extractor fixes often and sites break it regularly.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "01:00"
+      timezone: "Asia/Riyadh"
+    groups:
+      # yt-dlp on its own so an urgent extractor fix is never held back
+      # by an unrelated dependency in the same PR.
+      yt-dlp:
+        patterns:
+          - "yt-dlp*"
+      python-deps:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "yt-dlp*"
+    open-pull-requests-limit: 5
+
+  # Dockerfile base images (ubuntu, deno) pinned by digest.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "0 1 1 * *"
+      timezone: "Asia/Riyadh"
+    groups:
+      base-images:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 3
+
+  # docker-compose.yaml (telegram-bot-api, pinned by digest). The copy of
+  # the compose file in README.md is not tracked — update it by hand when
+  # merging one of these PRs.
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "0 1 1 * *"
+      timezone: "Asia/Riyadh"
     open-pull-requests-limit: 3

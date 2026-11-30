@@ -2,14 +2,16 @@ name: Release
 
 # Triggers:
 #   - On push of a tag matching v*.*.* → build & push versioned + latest tags
-#   - Manual dispatch for testing
+#   - Manual dispatch → test build only (both platforms), nothing is pushed.
+#     Publishing is reserved for version tags so `latest` only ever points
+#     at a real release.
 on:
   push:
     tags:
       - "v*.*.*"
   workflow_dispatch:
 
-# Cancel in-progress runs for the same ref.
+# Queue runs for the same ref; never cancel a release mid-push.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -29,6 +31,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # A tag that disagrees with pyproject.toml would publish an image
+      # whose bot logs the wrong version. Fail before building anything.
+      - name: Check tag matches pyproject version
+        if: github.event_name == 'push'
+        run: |
+          pyproject_version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$pyproject_version" != "$tag_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pyproject.toml version $pyproject_version"
+            exit 1
+          fi
+          echo "Version $pyproject_version matches tag $GITHUB_REF_NAME"
+
       - name: Set up QEMU (for multi-arch)
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
 
@@ -36,6 +51,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Log in to GHCR
+        if: github.event_name == 'push'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -43,7 +59,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Auto-generate image tags + OCI labels from the git ref.
-      # On a v0.1.0 tag, this produces: 0.1.0, 0.1, 0, latest
+      # On a v0.1.0 tag, this produces: 0.1.0, 0.1, 0, latest.
+      # `latest` is tied to version tags only — never to the default branch.
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
@@ -53,7 +70,6 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push
@@ -61,7 +77,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

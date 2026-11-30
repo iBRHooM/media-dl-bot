@@ -1,0 +1,69 @@
+name: CI
+
+# Checks every pull request (including Dependabot's) and every push to
+# main: lint + unit tests, then a Docker build of the production image.
+# Nothing is published from here — see release.yml for that.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to the same PR/branch supersedes the running check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # ubuntu-24.04 ships Python 3.12, matching requires-python and the
+      # production image, so no setup-python action is needed.
+      - name: Install project with dev tools
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install ".[dev]"
+
+      - name: Lint (ruff)
+        run: .venv/bin/ruff check .
+
+      - name: Unit tests (pytest)
+        run: .venv/bin/pytest -q
+
+  docker-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # amd64 only: the multi-arch build runs at release time; this just
+      # proves the Dockerfile still builds and the runtime pieces exist.
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: media-dl-bot:ci
+          # Separate cache scope so CI builds don't evict the release cache.
+          cache-from: type=gha,scope=ci
+          cache-to: type=gha,scope=ci,mode=max
+
+      - name: Smoke test image
+        run: |
+          docker run --rm --entrypoint sh media-dl-bot:ci -c '
+            set -e
+            deno --version
+            python3 -c "import yt_dlp_ejs, main, config; print(\"imports ok, version\", main.__version__)"
+            test "$(id -u)" = "1001"
+          '
