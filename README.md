@@ -215,7 +215,7 @@ You should see:
 
 ```
 Using local Bot API: http://telegram-bot-api:8081
-Bot started (media-dl-bot v0.3.0).
+Bot started (media-dl-bot v0.3.1).
 ```
 
 Send `/start` to your bot in Telegram.
