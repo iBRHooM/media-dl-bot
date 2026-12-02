@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - 2026-11-30
+## [0.3.0] - 2026-12-02
 
 Gap-closing release from a full code review: YouTube runtime support,
 concurrent processing, handler crash fixes, download/SSRF hardening, and
@@ -28,6 +28,8 @@ a CI test suite.
 - **Downloaded files kept the server's old modification time**, which could let the stale-file sweep delete a fresh file before upload once jobs run concurrently (`updatetime` disabled).
 
 ### Security
+- **`Pillow` 12.3.0 → 13.0.0**, resolving 43 published advisories (5 critical), including heap overflows in the TIFF, FlashPix and multi-frame decoders. Pillow decodes the Snapchat grid thumbnails, which are fetched only from the allowlisted Snapchat CDN; the Ghostscript (EPS) advisory doesn't apply because Ghostscript isn't installed in the image. None of Pillow 13's backwards-incompatible changes touch the APIs the bot uses.
+- **`aiohttp` 3.14.3 → 3.14.5**, resolving 17 published advisories (11 high), mostly in the HTTP parser and upgrade handling. The bot only uses aiohttp as a client for Snapchat CDN downloads.
 - **Picker menus are bound to the user who opened them**, so in group chats another member can no longer drive someone else's quality or Snapchat menu.
 - **Quality callbacks only accept format IDs that were actually offered.** Callback data can be forged by a modified client; arbitrary yt-dlp format selectors are now rejected.
 - **Snapchat fetches re-validate every redirect hop** against the media-host allowlist (aiohttp previously followed redirects automatically, bypassing the SSRF allowlist). Grid thumbnails are capped at 5 MB and 4096×4096 px before decoding (decompression-bomb guard); partial snap files are removed on failure.
