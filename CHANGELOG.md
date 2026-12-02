@@ -168,6 +168,7 @@ Initial beta release.
 - Configurable max file size (`MAX_FILE_SIZE_MB`, hard cap 2000).
 - Per-download unique filename prefix to avoid collisions on concurrent requests.
 
+[0.3.0]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.0
 [0.2.3]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.2.3
 [0.2.2]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.2.2
 [0.2.1]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.2.1
