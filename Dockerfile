@@ -31,8 +31,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #  - fonts-dejavu-core: Pillow grid-number rendering (snapchat.py); without
 #    it the numbers fall back to a tiny bitmap font
 #  - ca-certificates: TLS for the Playwright browser download
+#  - libatomic1: the Node.js runtime bundled inside the playwright pip
+#    package links against it (playwright >= 1.65); without it
+#    `playwright install-deps` fails with "libatomic.so.1: cannot open"
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-venv ca-certificates ffmpeg fonts-dejavu-core \
+        libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp finds `deno` on PATH automatically.
