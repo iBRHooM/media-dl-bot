@@ -57,6 +57,15 @@ updates:
       base-images:
         patterns:
           - "*"
+    # Ubuntu: digest bumps within the pinned release only (security
+    # rebuilds). Dependabot would otherwise jump to the newest tag, e.g.
+    # 24.04 -> 25.10, a short-lived non-LTS release whose support has
+    # already ended. Moving to the next LTS is a deliberate change.
+    ignore:
+      - dependency-name: "ubuntu"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     open-pull-requests-limit: 3
 
   # docker-compose.yaml (telegram-bot-api, pinned by digest). The copy of
