@@ -31,7 +31,7 @@ dependencies = [
     # YouTube's JavaScript challenges. Without it YouTube formats are
     # missing or downloads fail.
     "yt-dlp[default]==2026.11.23",
-    "playwright==1.65.2",
+    "playwright==1.65.3",
     "aiohttp==3.14.5",
     "aiofiles==25.1.0",
     "Pillow==13.0.0",
