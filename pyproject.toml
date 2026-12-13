@@ -31,7 +31,7 @@ dependencies = [
     # YouTube's JavaScript challenges. Without it YouTube formats are
     # missing or downloads fail.
     "yt-dlp[default]==2026.12.6",
-    "playwright==1.65.2",
+    "playwright==1.66.0",
     "aiohttp==3.14.5",
     "aiofiles==25.1.0",
     "Pillow==13.0.0",
@@ -42,7 +42,7 @@ dependencies = [
 # production image (the Dockerfile runs a plain `pip install .`).
 dev = [
     "pytest==9.2.0",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
 ]
 
 [project.urls]
