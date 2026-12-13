@@ -1,6 +1,6 @@
 services:
   telegram-bot-api:
-    # Pinned to the 10.2 multi-arch manifest-list digest (amd64 + arm64)
+    # Pinned to the 10.4 multi-arch manifest-list digest (amd64 + arm64)
     # for reproducibility — was floating on :latest. Update deliberately:
     # bump the tag and re-resolve the digest.
     image: aiogram/telegram-bot-api:10.4@sha256:67fc1c033fab0ed8266cb76bbeadbafe1924c25b6515f7ca4e6d398ece8e9372

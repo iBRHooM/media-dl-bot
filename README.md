@@ -65,7 +65,7 @@ Paste:
 ```yaml
 services:
   telegram-bot-api:
-    # Pinned to the 10.2 multi-arch manifest-list digest (amd64 + arm64).
+    # Pinned to the 10.4 multi-arch manifest-list digest (amd64 + arm64).
     image: aiogram/telegram-bot-api:10.4@sha256:67fc1c033fab0ed8266cb76bbeadbafe1924c25b6515f7ca4e6d398ece8e9372
     container_name: telegram-bot-api
     restart: unless-stopped
@@ -215,7 +215,7 @@ You should see:
 
 ```
 Using local Bot API: http://telegram-bot-api:8081
-Bot started (media-dl-bot v0.3.3).
+Bot started (media-dl-bot v0.3.4).
 ```
 
 Send `/start` to your bot in Telegram.
