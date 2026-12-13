@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-dl-bot"
-version = "0.3.3"
+version = "0.3.4"
 description = "Self-hosted Telegram bot for downloading media from YouTube, TikTok, X, Facebook, Instagram, Twitch, and Snapchat."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -31,7 +31,7 @@ dependencies = [
     # YouTube's JavaScript challenges. Without it YouTube formats are
     # missing or downloads fail.
     "yt-dlp[default]==2026.12.6",
-    "playwright==1.66.0",
+    "playwright==1.65.3",
     "aiohttp==3.14.5",
     "aiofiles==25.1.0",
     "Pillow==13.0.0",
