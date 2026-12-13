@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-14
+
+### Fixed
+- **Snapchat stories stopped downloading.** Snapchat rebuilt its profile pages on the Next.js App Router: the `__NEXT_DATA__` block the scraper read is gone, and story data now arrives as a React Server Components stream (`self.__next_f`). Every profile failed with "no stories found". The scraper now reads the active story from that stream — the `entry` player with `kind: "story"`; Highlights and Spotlight stay excluded — and keeps the old `__NEXT_DATA__` path as a fallback. Every dropped item is now logged with its reason.
+
+### Changed
+- **Grid thumbnails come from the video's first frame.** Most snaps no longer carry a preview image, so the grid takes one from the first frame of each snap video with ffmpeg (already in the image). Videos are fetched through the same host allowlist and redirect checks, capped at 25 MB, processed three at a time, and deleted right after. ffmpeg is locked to the mp4 demuxer and the `file` protocol so a disguised file can't make it fetch anything.
+- **Captions no longer show a post date.** Snapchat's new pages don't include per-snap times, so the date line is left out rather than guessed; captions are now `👻 @username` and `N of M`.
+- **Every snap arrives as a video**, including photo snaps, which Snapchat now serves as short mp4 clips.
+- The log now records Snapchat's own snap count next to the number of public snaps found. Follower-only snaps are counted by Snapchat but aren't on the public page, so the two can differ.
+
 ## [0.3.1] - 2026-12-02
 
 ### Changed
@@ -178,6 +189,7 @@ Initial beta release.
 - Configurable max file size (`MAX_FILE_SIZE_MB`, hard cap 2000).
 - Per-download unique filename prefix to avoid collisions on concurrent requests.
 
+[0.3.2]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.2
 [0.3.1]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.1
 [0.3.0]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.0
 [0.2.3]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.2.3

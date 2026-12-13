@@ -215,7 +215,7 @@ You should see:
 
 ```
 Using local Bot API: http://telegram-bot-api:8081
-Bot started (media-dl-bot v0.3.1).
+Bot started (media-dl-bot v0.3.2).
 ```
 
 Send `/start` to your bot in Telegram.
@@ -234,7 +234,7 @@ Quick reference for the variables in `.env`:
 | `ALLOWED_USERS` | optional | *empty* | Comma-separated Telegram user IDs allowed to use the bot. Empty = open to everyone. |
 | `MAX_FILE_SIZE_MB` | optional | `1900` | Max file size to upload (1–2000 MB). |
 | `MAX_CONCURRENT_DOWNLOADS` | optional | `2` | Downloads running at once across all users (1–10). One per user; the rest queue. |
-| `TZ` | optional | `Asia/Riyadh` | IANA timezone for Snapchat story post timestamps in captions. |
+| `TZ` | optional | `Asia/Riyadh` | IANA timezone for Snapchat story post timestamps in captions. Snapchat's current profile pages don't include per-snap times, so captions currently show no date. |
 
 ---
 
