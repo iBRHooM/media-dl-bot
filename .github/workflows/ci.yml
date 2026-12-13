@@ -67,3 +67,26 @@ jobs:
             python3 -c "import yt_dlp_ejs, main, config; print(\"imports ok, version\", main.__version__)"
             test "$(id -u)" = "1001"
           '
+
+      # The Snapchat grid takes thumbnails from the first frame of each snap
+      # video with the image's own ffmpeg. Check the exact flags work, and
+      # that a non-mp4 file (an HLS playlist that would make ffmpeg fetch a
+      # URL) is refused instead of followed.
+      - name: Smoke test snap preview frames (ffmpeg)
+        run: |
+          docker run -i --rm --entrypoint python3 media-dl-bot:ci - <<'PY'
+          import asyncio, subprocess, snapchat
+          subprocess.run(
+              ["ffmpeg", "-v", "error", "-f", "lavfi",
+               "-i", "testsrc=size=320x568:rate=10", "-t", "1",
+               "-pix_fmt", "yuv420p", "/tmp/snap.mp4"],
+              check=True,
+          )
+          frame = asyncio.run(snapchat._first_frame_jpeg("/tmp/snap.mp4"))
+          assert frame and frame[:2] == b"\xff\xd8", "no JPEG from first frame"
+          print("first frame ok:", len(frame), "bytes")
+          with open("/tmp/playlist.mp4", "w") as f:
+              f.write("#EXTM3U\n#EXTINF:1,\nhttp://169.254.169.254/latest\n")
+          assert asyncio.run(snapchat._first_frame_jpeg("/tmp/playlist.mp4")) is None
+          print("non-mp4 input refused")
+          PY
