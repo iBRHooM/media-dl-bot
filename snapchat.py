@@ -5,12 +5,32 @@ Snapchat moved away from `story.snapchat.com/<username>`. Public profiles
 now live at `snapchat.com/@<username>` (and `snapchat.com/add/<username>`,
 which redirects to the same page).
 
-The page is a Next.js SPA. We extract the embedded `__NEXT_DATA__` JSON
-and pull the `snapList` array — the 24-hour stories. We deliberately
-ignore Spotlight (durable saved videos) and Lenses; those are different
-content types under different keys.
+The page is a Next.js app. Since late 2026 it uses the App Router: the
+data arrives as a React Server Components "flight" stream, pushed in
+chunks through `self.__next_f.push([1, "<text>"])`. Joined, the stream is
+newline-separated rows (`<hex id>:<payload>`), most of them JSON. The
+active story is the dict holding an `entry` whose `playback.kind` is
+"story" (verified against live profiles, 2026-12):
 
-Each item in `snapList` looks like:
+    {"entry": {"id": "...", "href": "/@user/...",
+               "playback": {"kind": "story",
+                            "sequence": {"items": [
+                                {"kind": "video", "id": "...",
+                                 "src": "https://cf-st.sc-cdn.net/...",   -- full mp4
+                                 "posterSrc": "https://..."},             -- optional thumb
+                                ...]},
+                            "title": "...", "dateMs": 1797173958998}},
+     "openAtSnapId": ..., "profilePath": "/@user"}
+
+Highlights and Spotlight appear under `panel` items with their own
+`playback` (no `entry` wrapper) and are deliberately ignored. Snaps no
+longer carry a per-snap timestamp, and every item observed so far is a
+video (photo snaps are served as short mp4s). `activeStory.snapCount`
+counts follower-only snaps too, so it can exceed the public item count.
+
+Older pages embedded a `__NEXT_DATA__` JSON block instead (Pages Router).
+That path is kept as a fallback in case Snapchat serves it again. Each
+item in its `snapList` looks like:
     {
         "snapIndex": 0,
         "snapMediaType": 1,                       # integer enum: 0=IMAGE, 1=VIDEO
@@ -28,6 +48,9 @@ import asyncio
 import io
 import json
 import logging
+import os
+import re
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -90,6 +113,15 @@ _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 # that declares enormous dimensions) before Pillow decodes it.
 MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
 MAX_THUMBNAIL_PIXELS = 4096 * 4096
+
+# Most snaps no longer come with a poster image, so the grid thumbnail is
+# taken from the first frame of the snap's own video (ffmpeg). Snap videos
+# observed are 0.05–1.1 MB; the cap only stops a pathological download.
+# Temp files live on the container's tmpfs /tmp (RAM, counted against the
+# memory limit), hence the small concurrency.
+MAX_PREVIEW_VIDEO_BYTES = 25 * 1024 * 1024
+FFMPEG_TIMEOUT_SECONDS = 20
+PREVIEW_FRAME_CONCURRENCY = 3
 
 
 def _resolve_redirect(current_url: str, location: str | None) -> str | None:
@@ -281,6 +313,214 @@ def _extract_stories_from_next_data(data: dict) -> list[dict]:
     return items
 
 
+_FLIGHT_ROW_ID = re.compile(r"[0-9a-f]+")
+
+
+def _flight_rows(chunks: list) -> list:
+    """
+    Parse the JSON rows of a Next.js App Router flight stream.
+
+    `chunks` are the string payloads of the `self.__next_f.push([1, s])`
+    calls, in order. A row can be split across pushes, so they are joined
+    before splitting into `<hex id>:<payload>` lines. Non-JSON rows (module
+    references, text chunks) are skipped — only JSON payloads carry data.
+    """
+    flight = "".join(c for c in chunks if isinstance(c, str))
+    rows = []
+    for line in flight.split("\n"):
+        row_id, sep, payload = line.partition(":")
+        if not sep or not _FLIGHT_ROW_ID.fullmatch(row_id):
+            continue
+        if payload[:1] not in ("[", "{"):
+            continue
+        try:
+            rows.append(json.loads(payload))
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def _find_active_story_playback(rows: list) -> dict | None:
+    """
+    Find the active story's `playback` object in parsed flight rows.
+
+    It's the `playback` under an `entry` key with `kind == "story"`.
+    Highlight/Spotlight players sit directly on panel items (no `entry`
+    wrapper), so they are never matched. Iterative walk: the rows are
+    deeply nested React trees.
+    """
+    stack = list(rows)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            entry = node.get("entry")
+            if isinstance(entry, dict):
+                playback = entry.get("playback")
+                if isinstance(playback, dict) and playback.get("kind") == "story":
+                    return playback
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return None
+
+
+_SNAP_COUNT_RE = re.compile(r'"activeStory":\{[^{}]*"snapCount":(\d+)')
+
+
+def _extract_stories_from_flight(chunks: list) -> list[dict] | None:
+    """
+    Read the active story from an App Router flight stream.
+
+    Returns items shaped like `_extract_stories_from_next_data`'s:
+        [{ url, preview_url, type, index, timestamp }, ...]
+    `timestamp` is always 0 — the new payload has no per-snap time, and
+    the caption builder omits the date line for 0.
+
+    Returns None if the stream has no story player at all (profile with
+    no active story, or the schema changed again) and [] if a player was
+    found but none of its items were usable.
+    """
+    flight = "".join(c for c in chunks if isinstance(c, str))
+    playback = _find_active_story_playback(_flight_rows(chunks))
+
+    count_match = _SNAP_COUNT_RE.search(flight)
+    page_snap_count = int(count_match.group(1)) if count_match else None
+
+    if playback is None:
+        logger.info(
+            "Snapchat: flight data has no active story player "
+            f"(page snapCount={page_snap_count})"
+        )
+        return None
+
+    sequence = playback.get("sequence")
+    raw_items = sequence.get("items") if isinstance(sequence, dict) else None
+    if not isinstance(raw_items, list):
+        logger.warning(
+            "Snapchat: story player has no sequence.items list. Schema may "
+            "have changed."
+        )
+        return []
+
+    items: list[dict] = []
+    for position, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            logger.warning(
+                f"Snapchat: dropping story item {position}: not an object "
+                f"({type(raw).__name__})"
+            )
+            continue
+        src = raw.get("src")
+        if not isinstance(src, str):
+            logger.warning(
+                f"Snapchat: dropping story item {position}: no src "
+                f"(keys: {sorted(raw.keys())})"
+            )
+            continue
+        if not _is_allowed_media_url(src):
+            logger.warning(
+                f"Snapchat: refusing src on non-allowlisted host: {src[:100]}"
+            )
+            continue
+
+        poster = raw.get("posterSrc")
+        preview_url = (
+            poster
+            if isinstance(poster, str) and _is_allowed_media_url(poster)
+            else ""
+        )
+
+        kind = raw.get("kind")
+        if kind == "video":
+            media_type = "video"
+        elif kind in ("image", "photo"):
+            media_type = "photo"
+        else:
+            logger.warning(
+                f"Snapchat: unknown story item kind={kind!r} — "
+                f"treating as video"
+            )
+            media_type = "video"
+
+        items.append({
+            "url": src,
+            "preview_url": preview_url,
+            "type": media_type,
+            # Position in the public sequence. The old snapIndex is gone;
+            # follower-only snaps are simply absent, not gaps.
+            "index": position,
+            "timestamp": 0,
+        })
+
+    logger.info(
+        f"Snapchat: story player has {len(raw_items)} items, kept "
+        f"{len(items)} (page snapCount={page_snap_count}; follower-only "
+        f"snaps are not public)"
+    )
+    return items
+
+
+# Reads the flight chunks Next.js left in `self.__next_f`. Only type-1
+# entries carry the stream text; the others are bootstrap markers.
+_READ_FLIGHT_JS = """
+() => (self.__next_f || [])
+    .filter(e => Array.isArray(e) && e[0] === 1 && typeof e[1] === 'string')
+    .map(e => e[1])
+"""
+
+_READ_NEXT_DATA_JS = """
+() => {
+    const el = document.getElementById('__NEXT_DATA__');
+    return el ? el.textContent : null;
+}
+"""
+
+
+async def _read_page_stories(page, profile_url: str) -> list[dict] | None:
+    """
+    Extract story items from a loaded profile page.
+
+    Tries the App Router flight stream first, then the legacy
+    `__NEXT_DATA__` block. Returns None when neither format is present
+    (unrecognised page — worth trying the other URL pattern), [] when the
+    page was understood but has no usable story items.
+    """
+    chunks = await page.evaluate(_READ_FLIGHT_JS)
+    if chunks:
+        logger.info(
+            f"Snapchat: {len(chunks)} flight chunks "
+            f"({sum(len(c) for c in chunks)} chars) at {profile_url}"
+        )
+        items = _extract_stories_from_flight(chunks)
+        if items is not None:
+            return items
+
+    next_data_raw = await page.evaluate(_READ_NEXT_DATA_JS)
+    if next_data_raw:
+        logger.info(
+            f"Snapchat: __NEXT_DATA__ size = {len(next_data_raw)} chars"
+        )
+        try:
+            data = json.loads(next_data_raw)
+        except json.JSONDecodeError as e:
+            logger.warning(
+                f"Snapchat: could not parse __NEXT_DATA__ at {profile_url}: {e}"
+            )
+            return None
+        return _extract_stories_from_next_data(data)
+
+    if chunks:
+        # Flight data present but no story player: the profile exists and
+        # simply has no active public story.
+        return []
+
+    logger.warning(
+        f"Snapchat: no flight data or __NEXT_DATA__ at {profile_url}. "
+        f"Schema may have changed."
+    )
+    return None
+
+
 async def fetch_snapchat_stories(username: str) -> list[dict]:
     """
     Scrape active public stories for a Snapchat username.
@@ -340,36 +580,13 @@ async def fetch_snapchat_stories(username: str) -> list[dict]:
 
                     found_profile = True
 
-                    next_data_raw = await page.evaluate(
-                        """
-                        () => {
-                            const el = document.getElementById('__NEXT_DATA__');
-                            return el ? el.textContent : null;
-                        }
-                        """
-                    )
-
-                    if not next_data_raw:
-                        logger.warning(
-                            f"Snapchat: no __NEXT_DATA__ found at {profile_url}"
-                        )
+                    page_items = await _read_page_stories(page, profile_url)
+                    if page_items is None:
+                        # Page format not recognised — try the other URL
+                        # pattern before giving up.
                         continue
 
-                    logger.info(
-                        f"Snapchat: __NEXT_DATA__ size = "
-                        f"{len(next_data_raw)} chars"
-                    )
-
-                    try:
-                        data = json.loads(next_data_raw)
-                    except json.JSONDecodeError as e:
-                        logger.warning(
-                            f"Snapchat: could not parse __NEXT_DATA__ at "
-                            f"{profile_url}: {e}"
-                        )
-                        continue
-
-                    media_items = _extract_stories_from_next_data(data)
+                    media_items = page_items
                     if media_items:
                         logger.info(
                             f"Snapchat: found {len(media_items)} active "
@@ -560,17 +777,20 @@ NUMBER_OUTLINE = (0, 0, 0)
 
 
 async def _fetch_thumbnail_bytes(
-    session: "aiohttp.ClientSession", url: str
+    session: "aiohttp.ClientSession",
+    url: str,
+    max_bytes: int = MAX_THUMBNAIL_BYTES,
+    timeout_seconds: float = 15,
 ) -> bytes | None:
-    """Fetch a single thumbnail. Returns raw bytes or None on failure."""
+    """Fetch a single thumbnail (or preview video). Returns bytes or None."""
     if not url:
         return None
     try:
-        async with _open_media(session, url, timeout_seconds=15) as resp:
+        async with _open_media(session, url, timeout_seconds=timeout_seconds) as resp:
             if resp.status != 200:
                 logger.warning(f"Thumbnail HTTP {resp.status} for {url[:80]}")
                 return None
-            if resp.content_length and resp.content_length > MAX_THUMBNAIL_BYTES:
+            if resp.content_length and resp.content_length > max_bytes:
                 logger.warning(
                     f"Thumbnail too large ({resp.content_length} bytes) "
                     f"for {url[:80]}"
@@ -579,13 +799,88 @@ async def _fetch_thumbnail_bytes(
             buf = bytearray()
             async for chunk in resp.content.iter_chunked(64 * 1024):
                 buf.extend(chunk)
-                if len(buf) > MAX_THUMBNAIL_BYTES:
+                if len(buf) > max_bytes:
                     logger.warning(f"Thumbnail exceeded size cap for {url[:80]}")
                     return None
             return bytes(buf)
     except Exception as e:
         logger.warning(f"Thumbnail fetch failed for {url[:80]}: {e}")
         return None
+
+
+async def _first_frame_jpeg(video_path: str) -> bytes | None:
+    """
+    Grab the first frame of an mp4 as JPEG bytes using ffmpeg.
+
+    The file is untrusted, so ffmpeg is pinned to the mp4 demuxer (no
+    format probing — e.g. an HLS playlist could make ffmpeg fetch other
+    URLs) and to the `file` protocol, and runs under a timeout.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-protocol_whitelist", "file",
+        "-f", "mp4", "-i", video_path,
+        "-frames:v", "1", "-vf", "scale=512:-2",
+        "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=FFMPEG_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        logger.warning("Preview frame: ffmpeg timed out")
+        return None
+    if proc.returncode != 0 or not stdout:
+        logger.warning(
+            f"Preview frame: ffmpeg exit {proc.returncode}: "
+            f"{stderr.decode(errors='replace').strip()[:200]}"
+        )
+        return None
+    return stdout
+
+
+async def _video_preview_bytes(
+    session: "aiohttp.ClientSession", url: str
+) -> bytes | None:
+    """Download a snap video (allowlisted, capped) and return its first frame."""
+    video = await _fetch_thumbnail_bytes(
+        session, url, max_bytes=MAX_PREVIEW_VIDEO_BYTES, timeout_seconds=30
+    )
+    if not video:
+        return None
+    fd, path = tempfile.mkstemp(prefix="snap_preview_", suffix=".mp4")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(video)
+        del video
+        return await _first_frame_jpeg(path)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+async def _item_thumbnail(
+    session: "aiohttp.ClientSession",
+    item: dict,
+    frame_slots: asyncio.Semaphore,
+) -> bytes | None:
+    """
+    Thumbnail bytes for one grid cell: the poster image if Snapchat sent
+    one, else the photo itself, else the first frame of the video.
+    """
+    preview_url = item.get("preview_url") or ""
+    if preview_url:
+        return await _fetch_thumbnail_bytes(session, preview_url)
+    if item.get("type") == "photo":
+        return await _fetch_thumbnail_bytes(session, item.get("url") or "")
+    async with frame_slots:
+        return await _video_preview_bytes(session, item.get("url") or "")
 
 
 def _load_number_font(size: int) -> ImageFont.ImageFont:
@@ -713,10 +1008,11 @@ async def build_story_grid(
     end = min(start + GRID_PAGE_SIZE, total)
     page_items = media_items[start:end]
 
+    frame_slots = asyncio.Semaphore(PREVIEW_FRAME_CONCURRENCY)
     async with aiohttp.ClientSession(headers=_HTTP_HEADERS) as session:
         thumbnails = await asyncio.gather(
             *(
-                _fetch_thumbnail_bytes(session, item.get("preview_url", ""))
+                _item_thumbnail(session, item, frame_slots)
                 for item in page_items
             )
         )

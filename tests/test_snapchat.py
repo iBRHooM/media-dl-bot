@@ -1,4 +1,5 @@
 import io
+import json
 
 import pytest
 from PIL import Image
@@ -9,7 +10,9 @@ from snapchat import (
     CELL_W,
     GRID_COLS,
     _build_grid_image,
+    _extract_stories_from_flight,
     _extract_stories_from_next_data,
+    _flight_rows,
     _is_allowed_media_url,
     _resolve_redirect,
 )
@@ -170,3 +173,117 @@ def test_grid_image_skips_oversized_thumbnail():
     assert out.size == _grid_size(1)
     # Centre of the cell is background, not the red thumbnail.
     assert out.getpixel((CELL_GAP + CELL_W // 2, CELL_GAP + CELL_H // 2)) != (200, 10, 10)
+
+
+# ── App Router flight stream (current Snapchat profile pages) ─────────────────
+# Synthetic payloads modelled on the live structure observed in 2026-12:
+# the active story is `{"entry": {"playback": {"kind": "story", ...}}}`;
+# highlight players sit on panel items without an `entry` wrapper.
+
+def _story_item(n, kind="video", poster=True, src=None):
+    item = {
+        "kind": kind,
+        "id": f"snap{n}",
+        "src": src or f"https://cf-st.sc-cdn.net/d/media{n}.1034.IRZXSOY?uc=75",
+    }
+    if poster:
+        item["posterSrc"] = f"https://cf-st.sc-cdn.net/d/thumb{n}.256.IRZXSOY?uc=75"
+    return item
+
+
+def _flight(story_items, highlight_items=None, snap_count=None):
+    """Build flight-stream chunks: a module row, a profile row, a page row."""
+    profile = {"userProfile": {"username": "someone"}}
+    if snap_count is not None:
+        profile["activeStory"] = {"lastSnapId": "snap0", "snapCount": snap_count}
+    page = ["$", "div", None, {"children": [
+        {"entry": {"id": "snap0", "playback": {
+            "kind": "story",
+            "sequence": {"items": story_items, "startIndex": 0},
+            "dateMs": 1797173958998,
+        }}, "openAtSnapId": "$undefined", "profilePath": "/@someone"},
+        {"panel": {"items": [
+            {"playback": {"kind": "story", "sequence": {"items": highlight_items or []}},
+             "tile": {"id": "highlight1"}},
+        ]}},
+    ]}]
+    stream = (
+        '1:I[27201,["chunk.js"],"default"]\n'
+        f"2:{json.dumps(profile)}\n"
+        f"22:{json.dumps(page)}\n"
+    )
+    return [stream]
+
+
+def test_flight_extracts_active_story_only():
+    chunks = _flight(
+        [_story_item(0), _story_item(1, poster=False), _story_item(2, poster=False)],
+        highlight_items=[_story_item(90), _story_item(91)],
+        snap_count=5,
+    )
+    items = _extract_stories_from_flight(chunks)
+    assert [i["url"] for i in items] == [
+        "https://cf-st.sc-cdn.net/d/media0.1034.IRZXSOY?uc=75",
+        "https://cf-st.sc-cdn.net/d/media1.1034.IRZXSOY?uc=75",
+        "https://cf-st.sc-cdn.net/d/media2.1034.IRZXSOY?uc=75",
+    ]
+    assert [i["index"] for i in items] == [0, 1, 2]
+    assert items[0]["preview_url"].endswith("thumb0.256.IRZXSOY?uc=75")
+    assert items[1]["preview_url"] == ""
+    assert {i["type"] for i in items} == {"video"}
+    # No per-snap time in the new payload: 0 makes the caption omit the date.
+    assert {i["timestamp"] for i in items} == {0}
+
+
+def test_flight_rows_survive_chunk_boundaries():
+    whole = _flight([_story_item(0), _story_item(1)])[0]
+    # Next.js can split one row across several pushes.
+    split = [whole[i:i + 37] for i in range(0, len(whole), 37)]
+    assert _extract_stories_from_flight(split) == _extract_stories_from_flight([whole])
+    assert len(_extract_stories_from_flight(split)) == 2
+
+
+def test_flight_rows_skip_non_json_and_broken_rows():
+    rows = _flight_rows(['1:I["mod"]\n2:{"a":1}\n3:{broken\nnot a row\n4:"text"\n'])
+    assert rows == [{"a": 1}]
+
+
+def test_flight_drops_hostile_and_malformed_items():
+    items = _extract_stories_from_flight(_flight([
+        _story_item(0, src="http://169.254.169.254/latest"),
+        _story_item(1, src="https://evil.example/x.mp4"),
+        "not-an-object",
+        {"kind": "video", "id": "nosrc"},
+        _story_item(4),
+    ]))
+    assert len(items) == 1
+    assert items[0]["url"].endswith("media4.1034.IRZXSOY?uc=75")
+    # Position in the public sequence, so hostile/broken items leave no gap.
+    assert items[0]["index"] == 4
+
+
+def test_flight_refuses_hostile_poster():
+    item = _story_item(0)
+    item["posterSrc"] = "https://evil.example/p.jpg"
+    items = _extract_stories_from_flight(_flight([item]))
+    assert items[0]["preview_url"] == ""
+
+
+def test_flight_image_kind_is_photo_and_unknown_kind_is_video():
+    items = _extract_stories_from_flight(_flight([
+        _story_item(0, kind="image"),
+        _story_item(1, kind="hologram"),
+    ]))
+    assert [i["type"] for i in items] == ["photo", "video"]
+
+
+def test_flight_without_story_player_returns_none():
+    stream = '1:I["mod"]\n2:{"userProfile":{"username":"someone"}}\n'
+    assert _extract_stories_from_flight([stream]) is None
+    assert _extract_stories_from_flight([]) is None
+
+
+def test_flight_story_without_items_returns_empty_list():
+    chunks = _flight([])
+    chunks = [chunks[0].replace('"items": []', '"items": null')]
+    assert _extract_stories_from_flight(chunks) == []
