@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-14
+
+### Changed
+- **`yt-dlp` 2026.11.23 → 2026.12.6.** Brings `yt-dlp-ejs` 0.8.0 → 0.9.0 (YouTube challenge solver), which adds support for the newer `tcl` player variants. It needs Deno ≥ 2.3; the image ships 2.9.8.
+- **`playwright` 1.65.2 → 1.66.0**, with a newer bundled Chromium for the Snapchat scraper. Its listed breaking changes (`wait_for_function`, aria snapshots, cookie paths) don't touch the APIs the scraper uses. The 1.65.x line also updated the driver's bundled `cross-spawn` for a published advisory.
+
 ## [0.3.2] - 2026-12-14
 
 ### Fixed
@@ -189,6 +195,7 @@ Initial beta release.
 - Configurable max file size (`MAX_FILE_SIZE_MB`, hard cap 2000).
 - Per-download unique filename prefix to avoid collisions on concurrent requests.
 
+[0.3.3]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.3
 [0.3.2]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.2
 [0.3.1]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.1
 [0.3.0]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.0
