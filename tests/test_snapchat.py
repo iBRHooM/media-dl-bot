@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 
@@ -14,6 +15,7 @@ from snapchat import (
     _extract_stories_from_next_data,
     _flight_rows,
     _is_allowed_media_url,
+    _item_thumbnail,
     _resolve_redirect,
 )
 
@@ -228,8 +230,8 @@ def test_flight_extracts_active_story_only():
         "https://cf-st.sc-cdn.net/d/media2.1034.IRZXSOY?uc=75",
     ]
     assert [i["index"] for i in items] == [0, 1, 2]
-    assert items[0]["preview_url"].endswith("thumb0.256.IRZXSOY?uc=75")
-    assert items[1]["preview_url"] == ""
+    # posterSrc is the story cover, not the snap: never used as its preview.
+    assert {i["preview_url"] for i in items} == {""}
     assert {i["type"] for i in items} == {"video"}
     # No per-snap time in the new payload: 0 makes the caption omit the date.
     assert {i["timestamp"] for i in items} == {0}
@@ -262,9 +264,9 @@ def test_flight_drops_hostile_and_malformed_items():
     assert items[0]["index"] == 4
 
 
-def test_flight_refuses_hostile_poster():
+def test_flight_ignores_poster_even_when_allowlisted():
     item = _story_item(0)
-    item["posterSrc"] = "https://evil.example/p.jpg"
+    assert item["posterSrc"].startswith("https://cf-st.sc-cdn.net/")
     items = _extract_stories_from_flight(_flight([item]))
     assert items[0]["preview_url"] == ""
 
@@ -287,3 +289,42 @@ def test_flight_story_without_items_returns_empty_list():
     chunks = _flight([])
     chunks = [chunks[0].replace('"items": []', '"items": null')]
     assert _extract_stories_from_flight(chunks) == []
+
+
+# ── Grid thumbnails always come from the snap itself ──────────────────────────
+
+def _route_thumbnail(monkeypatch, item):
+    """Run _item_thumbnail with fetches stubbed; return which path it took."""
+    import snapchat
+    calls = []
+
+    async def fake_fetch(session, url, *a, **k):
+        calls.append(("image", url))
+        return b"img"
+
+    async def fake_frame(session, url):
+        calls.append(("first-frame", url))
+        return b"frame"
+
+    monkeypatch.setattr(snapchat, "_fetch_thumbnail_bytes", fake_fetch)
+    monkeypatch.setattr(snapchat, "_video_preview_bytes", fake_frame)
+    asyncio.run(_item_thumbnail(None, item, asyncio.Semaphore(1)))
+    return calls
+
+
+def test_video_thumbnail_is_first_frame_even_with_preview(monkeypatch):
+    calls = _route_thumbnail(monkeypatch, {
+        "type": "video",
+        "url": "https://cf-st.sc-cdn.net/v.mp4",
+        "preview_url": "https://cf-st.sc-cdn.net/cover.jpg",
+    })
+    assert calls == [("first-frame", "https://cf-st.sc-cdn.net/v.mp4")]
+
+
+def test_photo_thumbnail_is_the_photo(monkeypatch):
+    calls = _route_thumbnail(monkeypatch, {
+        "type": "photo",
+        "url": "https://cf-st.sc-cdn.net/p.jpg",
+        "preview_url": "",
+    })
+    assert calls == [("image", "https://cf-st.sc-cdn.net/p.jpg")]

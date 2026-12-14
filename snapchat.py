@@ -17,7 +17,7 @@ active story is the dict holding an `entry` whose `playback.kind` is
                             "sequence": {"items": [
                                 {"kind": "video", "id": "...",
                                  "src": "https://cf-st.sc-cdn.net/...",   -- full mp4
-                                 "posterSrc": "https://..."},             -- optional thumb
+                                 "posterSrc": "https://..."},             -- story cover, NOT this snap
                                 ...]},
                             "title": "...", "dateMs": 1797173958998}},
      "openAtSnapId": ..., "profilePath": "/@user"}
@@ -423,13 +423,9 @@ def _extract_stories_from_flight(chunks: list) -> list[dict] | None:
             )
             continue
 
-        poster = raw.get("posterSrc")
-        preview_url = (
-            poster
-            if isinstance(poster, str) and _is_allowed_media_url(poster)
-            else ""
-        )
-
+        # `posterSrc` is ignored: where present it's the story cover (the
+        # newest snap, possibly follower-only), not this item's own frame.
+        # Grid thumbnails come from each snap's first frame instead.
         kind = raw.get("kind")
         if kind == "video":
             media_type = "video"
@@ -444,7 +440,7 @@ def _extract_stories_from_flight(chunks: list) -> list[dict] | None:
 
         items.append({
             "url": src,
-            "preview_url": preview_url,
+            "preview_url": "",
             "type": media_type,
             # Position in the public sequence. The old snapIndex is gone;
             # follower-only snaps are simply absent, not gaps.
@@ -871,14 +867,19 @@ async def _item_thumbnail(
     frame_slots: asyncio.Semaphore,
 ) -> bytes | None:
     """
-    Thumbnail bytes for one grid cell: the poster image if Snapchat sent
-    one, else the photo itself, else the first frame of the video.
+    Thumbnail bytes for one grid cell, always taken from the snap itself:
+    the first frame of a video, or the photo for a photo snap.
+
+    Snapchat's own preview images are deliberately not used for videos.
+    On current profile pages the only `posterSrc` is on the first item and
+    is the story's cover image (`activeStory.thumbnailUrl`), which belongs
+    to the newest snap — often a follower-only one that isn't even in the
+    public list — so cell 1 showed a different snap than it downloads.
     """
-    preview_url = item.get("preview_url") or ""
-    if preview_url:
-        return await _fetch_thumbnail_bytes(session, preview_url)
     if item.get("type") == "photo":
-        return await _fetch_thumbnail_bytes(session, item.get("url") or "")
+        # A photo has no frames; its own preview (if any) or the photo.
+        url = item.get("preview_url") or item.get("url") or ""
+        return await _fetch_thumbnail_bytes(session, url)
     async with frame_slots:
         return await _video_preview_bytes(session, item.get("url") or "")
 
