@@ -78,11 +78,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Labels only here; the release tags are applied in the merge job.
+      # The semver tag rule is what makes the version label read "0.1.0"
+      # rather than the raw git ref "v0.1.0".
       - name: Extract metadata (labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
 
       - name: Build (and push by digest on tags)
         id: build
