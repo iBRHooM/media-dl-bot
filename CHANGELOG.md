@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-14
+
+### Fixed
+- **Snapchat grid: the first thumbnail could show a different snap.** Snapchat attaches a `posterSrc` image only to the first story item, and it is the story's cover (`activeStory.thumbnailUrl`) — taken from the newest snap, which is often follower-only and not in the public list at all. Cell 1 therefore showed one snap but downloaded another. Every video thumbnail is now the first frame of that snap's own video, and `posterSrc` is ignored; photo snaps use the photo itself.
+
 ## [0.3.4] - 2026-12-14
 
 Replaces 0.3.3, which was never published.
@@ -205,6 +210,7 @@ Initial beta release.
 - Configurable max file size (`MAX_FILE_SIZE_MB`, hard cap 2000).
 - Per-download unique filename prefix to avoid collisions on concurrent requests.
 
+[0.3.5]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.5
 [0.3.4]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.4
 [0.3.3]: https://github.com/iBRHooM/media-dl-bot/tree/v0.3.3
 [0.3.2]: https://github.com/iBRHooM/media-dl-bot/releases/tag/v0.3.2
