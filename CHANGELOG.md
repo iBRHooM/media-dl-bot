@@ -11,14 +11,15 @@ Replaces 0.3.3, which was never published.
 
 ### Changed
 - **`yt-dlp` 2026.11.23 → 2026.12.6.** Brings `yt-dlp-ejs` 0.8.0 → 0.9.0 (YouTube challenge solver), which adds support for the newer `tcl` player variants. It needs Deno ≥ 2.3; the image ships 2.9.8.
-- **`playwright` 1.65.2 → 1.65.3**, the last 1.65.x release. Keeps the same Chromium (159) as 0.3.2, and updates the driver's bundled `cross-spawn` for a published advisory.
+- **`playwright` 1.65.2 → 1.66.0**, with a newer bundled Chromium (159 → 160) for the Snapchat scraper. Its listed breaking changes (`wait_for_function`, aria snapshots, cookie paths) don't touch the APIs the scraper uses.
+- **Release images are built natively per platform.** The arm64 image now builds on GitHub's arm64 runners instead of under QEMU emulation on an amd64 runner, and the two builds are joined into one multi-arch image. CI builds and smoke-tests both platforms the same way on every pull request, so an arm64-only break shows up before merge.
 
 ### Fixed
-- **Release builds on arm64.** playwright 1.66.0 (Chromium 160) couldn't install its browser in the arm64 image build: the download was killed partway, every time, while amd64 was fine. playwright stays on 1.65.x, and Dependabot skips 1.66.0 only, so a fixed 1.66.x or a 1.67 is still proposed.
+- **Release builds on arm64.** From playwright 1.65.3 on, the bundled Node.js's browser download was killed partway under QEMU emulation, every time, so the arm64 image couldn't install Chromium (1.65.2 was fine; amd64 always was). Native arm64 builds don't use emulation.
 
 ## [0.3.3] - 2026-12-14 [YANKED]
 
-Tagged but never published: the release build failed on arm64 (see 0.3.4), so no image or GitHub Release exists for it. Its changes ship in 0.3.4, with playwright on 1.65.3 instead of 1.66.0.
+Tagged but never published: the release build failed on arm64 (see 0.3.4), so no image or GitHub Release exists for it. Its changes ship in 0.3.4.
 
 ## [0.3.2] - 2026-12-14
 
