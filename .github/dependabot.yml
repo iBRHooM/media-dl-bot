@@ -44,14 +44,6 @@ updates:
           - "*"
         exclude-patterns:
           - "yt-dlp*"
-    # playwright 1.66.0 (Chromium 160) can't install its browser in the
-    # arm64 release build: the download is killed partway under QEMU
-    # emulation, every time. 1.65.x works. Only this exact version is
-    # skipped, so a fixed 1.66.x or a 1.67 is still proposed (and the
-    # release's test build will show whether arm64 works again).
-    ignore:
-      - dependency-name: "playwright"
-        versions: ["1.66.0"]
     open-pull-requests-limit: 5
 
   # Dockerfile base images (ubuntu, deno) pinned by digest.
