@@ -36,8 +36,21 @@ jobs:
       - name: Unit tests (pytest)
         run: .venv/bin/pytest -q
 
+  # Builds and smoke-tests the image on both release platforms, each on a
+  # native runner — the same way release.yml builds. A dependency that breaks
+  # only one architecture (as playwright 1.65.3+ did for arm64 under
+  # emulation) fails here, on the pull request, instead of at release time.
   docker-build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: docker-build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -45,19 +58,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      # amd64 only: the multi-arch build runs at release time; this just
-      # proves the Dockerfile still builds and the runtime pieces exist.
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           push: false
           load: true
           tags: media-dl-bot:ci
-          # Separate cache scope so CI builds don't evict the release cache.
-          cache-from: type=gha,scope=ci
-          cache-to: type=gha,scope=ci,mode=max
+          # Separate cache scopes so CI builds don't evict the release cache
+          # and the two architectures don't overwrite each other.
+          cache-from: type=gha,scope=ci-${{ matrix.arch }}
+          cache-to: type=gha,scope=ci-${{ matrix.arch }},mode=max
 
       - name: Smoke test image
         run: |
