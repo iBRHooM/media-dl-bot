@@ -456,8 +456,43 @@ def _extract_stories_from_flight(chunks: list) -> list[dict] | None:
     return items
 
 
-# Reads the flight chunks Next.js left in `self.__next_f`. Only type-1
-# entries carry the stream text; the others are bootstrap markers.
+# Each flight chunk is an inline `<script>self.__next_f.push([1,"..."])
+# </script>` in the server HTML. Next.js escapes `</script` inside the
+# payload, so the first `)</script>` closes the call.
+_FLIGHT_PUSH_RE = re.compile(
+    r"self\.__next_f\.push\((\[.*?\])\)</script>", re.S
+)
+
+
+def _flight_chunks_from_html(html: str) -> list[str]:
+    """
+    Extract the flight-stream text chunks from the server-rendered HTML.
+
+    This is the primary source. The live `self.__next_f` array can't be
+    trusted: once Next.js hydrates the page it consumes the array, so on a
+    slow load it was already empty when we read it and every story came
+    back as "no active stories" (the same profile worked on a fast load).
+    The HTML as served never changes after the fact.
+    """
+    chunks: list[str] = []
+    for match in _FLIGHT_PUSH_RE.finditer(html or ""):
+        try:
+            entry = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(entry, list)
+            and len(entry) >= 2
+            and entry[0] == 1
+            and isinstance(entry[1], str)
+        ):
+            chunks.append(entry[1])
+    return chunks
+
+
+# Fallback: the flight chunks Next.js left in `self.__next_f`. Only type-1
+# entries carry the stream text; the others are bootstrap markers. May be
+# empty once the page has hydrated — see _flight_chunks_from_html.
 _READ_FLIGHT_JS = """
 () => (self.__next_f || [])
     .filter(e => Array.isArray(e) && e[0] === 1 && typeof e[1] === 'string')
@@ -472,20 +507,36 @@ _READ_NEXT_DATA_JS = """
 """
 
 
-async def _read_page_stories(page, profile_url: str) -> list[dict] | None:
+async def _read_page_stories(
+    page, profile_url: str, response=None
+) -> list[dict] | None:
     """
     Extract story items from a loaded profile page.
 
-    Tries the App Router flight stream first, then the legacy
-    `__NEXT_DATA__` block. Returns None when neither format is present
-    (unrecognised page — worth trying the other URL pattern), [] when the
-    page was understood but has no usable story items.
+    Tries the App Router flight stream first — read from the server HTML
+    (`response`), falling back to the live `self.__next_f` array — then the
+    legacy `__NEXT_DATA__` block. Returns None when neither format is
+    present (unrecognised page — worth trying the other URL pattern), []
+    when the page was understood but has no usable story items.
     """
-    chunks = await page.evaluate(_READ_FLIGHT_JS)
+    chunks: list[str] = []
+    source = "page HTML"
+    if response is not None:
+        try:
+            chunks = _flight_chunks_from_html(await response.text())
+        except Exception as e:
+            logger.warning(
+                f"Snapchat: could not read page HTML at {profile_url}: {e}"
+            )
+    if not chunks:
+        source = "live page"
+        chunks = await page.evaluate(_READ_FLIGHT_JS) or []
+
     if chunks:
         logger.info(
             f"Snapchat: {len(chunks)} flight chunks "
-            f"({sum(len(c) for c in chunks)} chars) at {profile_url}"
+            f"({sum(len(c) for c in chunks)} chars, from {source}) at "
+            f"{profile_url}"
         )
         items = _extract_stories_from_flight(chunks)
         if items is not None:
@@ -576,7 +627,9 @@ async def fetch_snapchat_stories(username: str) -> list[dict]:
 
                     found_profile = True
 
-                    page_items = await _read_page_stories(page, profile_url)
+                    page_items = await _read_page_stories(
+                        page, profile_url, response
+                    )
                     if page_items is None:
                         # Page format not recognised — try the other URL
                         # pattern before giving up.
