@@ -13,9 +13,11 @@ from snapchat import (
     _build_grid_image,
     _extract_stories_from_flight,
     _extract_stories_from_next_data,
+    _flight_chunks_from_html,
     _flight_rows,
     _is_allowed_media_url,
     _item_thumbnail,
+    _read_page_stories,
     _resolve_redirect,
 )
 
@@ -328,3 +330,81 @@ def test_photo_thumbnail_is_the_photo(monkeypatch):
         "preview_url": "",
     })
     assert calls == [("image", "https://cf-st.sc-cdn.net/p.jpg")]
+
+
+# ── Reading the flight stream from the server HTML ────────────────────────────
+# Regression: the live `self.__next_f` array is emptied once Next.js
+# hydrates, so on a slow page load the bot read nothing and reported "no
+# active stories" for profiles that do have them. The server HTML is read
+# first now.
+
+def _html_with_pushes(chunks, extra_entries=()):
+    scripts = ['<script>(self.__next_f=self.__next_f||[]).push([0])</script>']
+    for entry in extra_entries:
+        scripts.append(f"<script>self.__next_f.push({json.dumps(entry)})</script>")
+    for chunk in chunks:
+        scripts.append(f"<script>self.__next_f.push({json.dumps([1, chunk])})</script>")
+    return "<html><body>" + "".join(scripts) + "</body></html>"
+
+
+def test_flight_chunks_from_html_keeps_only_text_chunks_in_order():
+    html = _html_with_pushes(
+        ["first (with parens) ", "second \u003c/script> escaped"],
+        extra_entries=[[2, "binary-ish"], [3, "form state"]],
+    )
+    assert _flight_chunks_from_html(html) == [
+        "first (with parens) ",
+        "second \u003c/script> escaped",
+    ]
+
+
+def test_flight_chunks_from_html_handles_empty_and_junk():
+    assert _flight_chunks_from_html("") == []
+    assert _flight_chunks_from_html(None) == []
+    assert _flight_chunks_from_html("<script>self.__next_f.push([1, broken)</script>") == []
+
+
+def test_story_survives_being_split_across_html_pushes():
+    stream = _flight([_story_item(0), _story_item(1), _story_item(2)])[0]
+    pieces = [stream[i:i + 29] for i in range(0, len(stream), 29)]
+    chunks = _flight_chunks_from_html(_html_with_pushes(pieces))
+    assert len(_extract_stories_from_flight(chunks)) == 3
+
+
+class _FakeResponse:
+    def __init__(self, html):
+        self._html = html
+
+    async def text(self):
+        return self._html
+
+
+class _FakePage:
+    """`evaluate` returns what a hydrated page gives: an empty flight array
+    and no __NEXT_DATA__ — unless live chunks are supplied."""
+
+    def __init__(self, live_chunks=None):
+        self.live_chunks = live_chunks or []
+
+    async def evaluate(self, script):
+        return self.live_chunks if "__next_f" in script else None
+
+
+def test_read_page_stories_uses_html_when_live_array_is_empty():
+    stream = _flight([_story_item(0), _story_item(1)])[0]
+    response = _FakeResponse(_html_with_pushes([stream[:50], stream[50:]]))
+    items = asyncio.run(_read_page_stories(_FakePage(), "https://x", response))
+    assert len(items) == 2
+
+
+def test_read_page_stories_falls_back_to_live_array_without_html():
+    stream = _flight([_story_item(0)])[0]
+    items = asyncio.run(
+        _read_page_stories(_FakePage(live_chunks=[stream]), "https://x", None)
+    )
+    assert len(items) == 1
+
+
+def test_read_page_stories_returns_none_for_unrecognised_page():
+    response = _FakeResponse("<html><body>nothing here</body></html>")
+    assert asyncio.run(_read_page_stories(_FakePage(), "https://x", response)) is None
