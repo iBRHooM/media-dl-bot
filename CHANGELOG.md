@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Snapchat sometimes said "No active stories found" for profiles that have them.** The scraper read the story data from the page's live `self.__next_f` array, but Next.js empties that array once the page hydrates. On a fast load the data was still there; on a slow one (5–9 s) it was already gone, so the same profile alternated between working and failing. The scraper now reads the data from the HTML exactly as the server sent it, which never changes after the fact, and only falls back to the live array if the HTML can't be read. The log line now says which source was used.
 
+### Changed
+- **Clearer Snapchat errors.** Instead of one "No active stories found" for everything, the bot now says which case it is: the account doesn't exist (or was deleted/renamed), it has no public story right now, its story is followers-only (Snapchat's page still reports how many snaps there are), or the page couldn't be read — meaning Snapchat changed it and the bot needs an update.
+- **One retry for a Snapchat page that times out or hits a network error** (`net::ERR_...`), before moving on. Other errors aren't retried.
+
 ## [0.3.5] - 2026-12-14
 
 ### Fixed
