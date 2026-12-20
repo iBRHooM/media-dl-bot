@@ -15,6 +15,8 @@ from snapchat import (
     _extract_stories_from_next_data,
     _flight_chunks_from_html,
     _flight_rows,
+    _goto_with_retry,
+    _stories_error,
     _is_allowed_media_url,
     _item_thumbnail,
     _read_page_stories,
@@ -393,18 +395,131 @@ class _FakePage:
 def test_read_page_stories_uses_html_when_live_array_is_empty():
     stream = _flight([_story_item(0), _story_item(1)])[0]
     response = _FakeResponse(_html_with_pushes([stream[:50], stream[50:]]))
-    items = asyncio.run(_read_page_stories(_FakePage(), "https://x", response))
-    assert len(items) == 2
+    result = asyncio.run(_read_page_stories(_FakePage(), "https://x", response))
+    assert len(result.items) == 2
+    assert result.player_found is True
 
 
 def test_read_page_stories_falls_back_to_live_array_without_html():
     stream = _flight([_story_item(0)])[0]
-    items = asyncio.run(
+    result = asyncio.run(
         _read_page_stories(_FakePage(live_chunks=[stream]), "https://x", None)
     )
-    assert len(items) == 1
+    assert len(result.items) == 1
 
 
 def test_read_page_stories_returns_none_for_unrecognised_page():
     response = _FakeResponse("<html><body>nothing here</body></html>")
-    assert asyncio.run(_read_page_stories(_FakePage(), "https://x", response)) is None
+    assert asyncio.run(_read_page_stories(_FakePage(), "https://x", response)).items is None
+
+
+def test_read_page_stories_reports_snap_count():
+    stream = _flight([_story_item(0)], snap_count=7)[0]
+    result = asyncio.run(
+        _read_page_stories(_FakePage(), "https://x", _FakeResponse(_html_with_pushes([stream])))
+    )
+    assert result.snap_count == 7
+
+
+def test_read_page_stories_profile_without_story_player():
+    # Flight data, a snap count, but no public story player.
+    stream = '2:{"userProfile":{"activeStory":{"lastSnapId":"x","snapCount":4}}}\n'
+    result = asyncio.run(
+        _read_page_stories(_FakePage(), "https://x", _FakeResponse(_html_with_pushes([stream])))
+    )
+    assert result.items == []
+    assert result.snap_count == 4
+    assert result.player_found is False
+
+
+# ── Messages when no snaps came back ──────────────────────────────────────────
+
+def _error(**overrides):
+    args = dict(found_profile=True, recognised=True, items=[], snap_count=None, player_found=False)
+    args.update(overrides)
+    return _stories_error("someone", **args)
+
+
+def test_no_error_when_there_are_snaps():
+    assert _error(items=[{"url": "u"}], player_found=True) is None
+
+
+def test_error_profile_not_found():
+    e = _error(found_profile=False, recognised=False)
+    assert isinstance(e, ValueError) and "not found" in str(e)
+
+
+def test_error_page_not_recognised():
+    e = _error(recognised=False)
+    assert isinstance(e, RuntimeError) and "needs an update" in str(e)
+
+
+def test_error_story_present_but_unreadable():
+    e = _error(player_found=True, snap_count=5)
+    assert isinstance(e, RuntimeError) and "needs an update" in str(e)
+
+
+def test_error_followers_only_story():
+    e = _error(snap_count=6)
+    assert isinstance(e, ValueError) and "followers-only" in str(e) and "6 snap" in str(e)
+
+
+def test_error_no_story_right_now():
+    for count in (None, 0):
+        e = _error(snap_count=count)
+        assert isinstance(e, ValueError) and "no public story right now" in str(e)
+
+
+# ── One retry on timeouts and network errors only ─────────────────────────────
+
+class _GotoPage:
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    async def goto(self, url, **kwargs):
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _no_sleep(monkeypatch):
+    import snapchat
+
+    async def instant(_seconds):
+        return None
+
+    monkeypatch.setattr(snapchat.asyncio, "sleep", instant)
+
+
+def test_goto_retries_once_after_timeout(monkeypatch):
+    import snapchat
+    _no_sleep(monkeypatch)
+    page = _GotoPage(snapchat.PlaywrightTimeoutError("Timeout 30000ms exceeded"), "ok")
+    assert asyncio.run(_goto_with_retry(page, "https://x")) == "ok"
+    assert page.calls == 2
+
+
+def test_goto_retries_once_after_network_error(monkeypatch):
+    _no_sleep(monkeypatch)
+    page = _GotoPage(Exception("net::ERR_CONNECTION_RESET at https://x"), "ok")
+    assert asyncio.run(_goto_with_retry(page, "https://x")) == "ok"
+    assert page.calls == 2
+
+
+def test_goto_does_not_retry_other_errors(monkeypatch):
+    _no_sleep(monkeypatch)
+    page = _GotoPage(ValueError("something else"), "ok")
+    with pytest.raises(ValueError):
+        asyncio.run(_goto_with_retry(page, "https://x"))
+    assert page.calls == 1
+
+
+def test_goto_gives_up_after_second_failure(monkeypatch):
+    _no_sleep(monkeypatch)
+    page = _GotoPage(Exception("net::ERR_TIMED_OUT"), Exception("net::ERR_TIMED_OUT"))
+    with pytest.raises(Exception, match="ERR_TIMED_OUT"):
+        asyncio.run(_goto_with_retry(page, "https://x"))
+    assert page.calls == 2

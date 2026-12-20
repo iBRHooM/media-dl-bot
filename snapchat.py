@@ -53,11 +53,12 @@ import re
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncIterator, NamedTuple
 from urllib.parse import urljoin, urlparse
 import aiohttp
 import aiofiles
 from PIL import Image, ImageDraw, ImageFont
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 from utils import (
@@ -364,7 +365,9 @@ def _find_active_story_playback(rows: list) -> dict | None:
     return None
 
 
-_SNAP_COUNT_RE = re.compile(r'"activeStory":\{[^{}]*"snapCount":(\d+)')
+_SNAP_COUNT_RE = re.compile(
+    r'"activeStory"\s*:\s*\{[^{}]*"snapCount"\s*:\s*(\d+)'
+)
 
 
 def _extract_stories_from_flight(chunks: list) -> list[dict] | None:
@@ -507,15 +510,34 @@ _READ_NEXT_DATA_JS = """
 """
 
 
-async def _read_page_stories(
-    page, profile_url: str, response=None
-) -> list[dict] | None:
+class PageStories(NamedTuple):
+    """What a profile page told us about its story."""
+
+    # None: page format not recognised (worth trying the other URL pattern).
+    # []: understood, but no usable story items.
+    items: list[dict] | None
+    # Snapchat's own `activeStory.snapCount`, which also counts
+    # follower-only snaps. None when the page doesn't show it.
+    snap_count: int | None = None
+    # True when the page had a public story player, even if none of its
+    # items could be used.
+    player_found: bool = False
+
+
+def _page_snap_count(chunks: list) -> int | None:
+    """Snapchat's own snap count for the active story, if the page has one."""
+    flight = "".join(c for c in chunks if isinstance(c, str))
+    match = _SNAP_COUNT_RE.search(flight)
+    return int(match.group(1)) if match else None
+
+
+async def _read_page_stories(page, profile_url: str, response=None) -> PageStories:
     """
     Extract story items from a loaded profile page.
 
     Tries the App Router flight stream first — read from the server HTML
     (`response`), falling back to the live `self.__next_f` array — then the
-    legacy `__NEXT_DATA__` block. Returns None when neither format is
+    legacy `__NEXT_DATA__` block. `items` is None when neither format is
     present (unrecognised page — worth trying the other URL pattern), []
     when the page was understood but has no usable story items.
     """
@@ -532,6 +554,7 @@ async def _read_page_stories(
         source = "live page"
         chunks = await page.evaluate(_READ_FLIGHT_JS) or []
 
+    snap_count = _page_snap_count(chunks) if chunks else None
     if chunks:
         logger.info(
             f"Snapchat: {len(chunks)} flight chunks "
@@ -540,7 +563,7 @@ async def _read_page_stories(
         )
         items = _extract_stories_from_flight(chunks)
         if items is not None:
-            return items
+            return PageStories(items, snap_count, player_found=True)
 
     next_data_raw = await page.evaluate(_READ_NEXT_DATA_JS)
     if next_data_raw:
@@ -553,19 +576,85 @@ async def _read_page_stories(
             logger.warning(
                 f"Snapchat: could not parse __NEXT_DATA__ at {profile_url}: {e}"
             )
-            return None
-        return _extract_stories_from_next_data(data)
+            return PageStories(None)
+        items = _extract_stories_from_next_data(data)
+        return PageStories(items, None, player_found=bool(items))
 
     if chunks:
         # Flight data present but no story player: the profile exists and
-        # simply has no active public story.
-        return []
+        # has no public story right now (or only follower-only snaps).
+        return PageStories([], snap_count, player_found=False)
 
     logger.warning(
         f"Snapchat: no flight data or __NEXT_DATA__ at {profile_url}. "
         f"Schema may have changed."
     )
-    return None
+    return PageStories(None)
+
+
+def _stories_error(
+    username: str,
+    *,
+    found_profile: bool,
+    recognised: bool,
+    items: list[dict],
+    snap_count: int | None,
+    player_found: bool,
+) -> Exception | None:
+    """
+    The error to show when a scrape produced no snaps, or None if it did.
+
+    ValueError for answers about the account (shown as-is to the user);
+    RuntimeError when the bot couldn't read Snapchat's page.
+    """
+    if not found_profile:
+        return ValueError(
+            f"Snapchat account '{username}' not found. Check the spelling — "
+            f"it may also have been deleted or renamed."
+        )
+    if not recognised:
+        return RuntimeError(
+            f"Couldn't read Snapchat's page for '{username}'. Snapchat may "
+            f"have changed it, so the bot needs an update. Check bot logs."
+        )
+    if items:
+        return None
+    if player_found:
+        # A public story was there, but none of its snaps could be used.
+        return RuntimeError(
+            f"Couldn't read the story of '{username}'. Snapchat may have "
+            f"changed its page, so the bot needs an update. Check bot logs."
+        )
+    if snap_count:
+        return ValueError(
+            f"'{username}' has a story ({snap_count} snap(s)), but none of "
+            f"it is public — it looks followers-only, so the bot can't see it."
+        )
+    return ValueError(
+        f"'{username}' has no public story right now (nothing posted in the "
+        f"last 24 hours)."
+    )
+
+
+async def _goto_with_retry(page, url: str):
+    """
+    Load `url`, retrying once if the load timed out or the network failed
+    (`net::ERR_...`). Any other error, or a second failure, is raised.
+    """
+    for attempt in (1, 2):
+        try:
+            return await page.goto(
+                url, timeout=TIMEOUT_MS, wait_until="domcontentloaded"
+            )
+        except Exception as e:
+            transient = isinstance(e, PlaywrightTimeoutError) or "net::ERR_" in str(e)
+            if attempt == 1 and transient:
+                logger.warning(
+                    f"Snapchat: loading {url} failed ({e}); retrying once"
+                )
+                await asyncio.sleep(2)
+                continue
+            raise
 
 
 async def fetch_snapchat_stories(username: str) -> list[dict]:
@@ -574,13 +663,16 @@ async def fetch_snapchat_stories(username: str) -> list[dict]:
 
     Returns a list of dicts, one per snap:
         { url, preview_url, type, index, timestamp }
-    Raises ValueError if the profile is missing, private, or has no
-    active stories.
-    Raises RuntimeError on unexpected scraping failures.
+    Raises ValueError for answers about the account (not found, no public
+    story right now, followers-only story) and RuntimeError when the page
+    couldn't be read or scraping failed. See _stories_error.
     """
     logger.info(f"Snapchat: starting scrape for @{username}")
     media_items: list[dict] = []
     found_profile = False
+    recognised = False
+    snap_count: int | None = None
+    player_found = False
 
     try:
         async with async_playwright() as pw:
@@ -604,11 +696,7 @@ async def fetch_snapchat_stories(username: str) -> list[dict]:
                     profile_url = pattern.format(username=username)
                     logger.info(f"Snapchat: trying {profile_url}")
                     try:
-                        response = await page.goto(
-                            profile_url,
-                            timeout=TIMEOUT_MS,
-                            wait_until="domcontentloaded",
-                        )
+                        response = await _goto_with_retry(page, profile_url)
                     except Exception as e:
                         logger.warning(
                             f"Snapchat: page.goto failed for {profile_url}: {e}"
@@ -627,15 +715,18 @@ async def fetch_snapchat_stories(username: str) -> list[dict]:
 
                     found_profile = True
 
-                    page_items = await _read_page_stories(
+                    result = await _read_page_stories(
                         page, profile_url, response
                     )
-                    if page_items is None:
+                    if result.items is None:
                         # Page format not recognised — try the other URL
                         # pattern before giving up.
                         continue
 
-                    media_items = page_items
+                    recognised = True
+                    media_items = result.items
+                    snap_count = result.snap_count
+                    player_found = result.player_found
                     if media_items:
                         logger.info(
                             f"Snapchat: found {len(media_items)} active "
@@ -664,18 +755,16 @@ async def fetch_snapchat_stories(username: str) -> list[dict]:
             f"for details."
         )
 
-    if not found_profile:
-        raise ValueError(
-            f"Snapchat profile '{username}' not found. "
-            f"Check the spelling and try again."
-        )
-
-    if not media_items:
-        raise ValueError(
-            f"No active stories found for '{username}'. The profile may be "
-            f"private, have no stories posted in the last 24 hours, or only "
-            f"contain Spotlight content (which this bot does not download)."
-        )
+    error = _stories_error(
+        username,
+        found_profile=found_profile,
+        recognised=recognised,
+        items=media_items,
+        snap_count=snap_count,
+        player_found=player_found,
+    )
+    if error is not None:
+        raise error
 
     return media_items
 
