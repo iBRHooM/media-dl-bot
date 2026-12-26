@@ -30,7 +30,7 @@ dependencies = [
     # release), which together with the Deno runtime in the image solves
     # YouTube's JavaScript challenges. Without it YouTube formats are
     # missing or downloads fail.
-    "yt-dlp[default]==2026.12.6",
+    "yt-dlp[default]==2026.12.12",
     "playwright==1.66.0",
     "aiohttp==3.14.5",
     "aiofiles==25.1.0",
