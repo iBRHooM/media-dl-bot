@@ -11,9 +11,9 @@
 # Deno: the JavaScript runtime yt-dlp uses (with the yt-dlp-ejs package)
 # to solve YouTube's JS challenges. Only the single static-ish binary is
 # copied out of this stage.
-FROM denoland/deno:bin-2.9.8@sha256:b507583d3c68ba69f3ed2ce5969ae5b8b70f43421c781279c7aea06435263543 AS deno
+FROM denoland/deno:bin-2.9.10@sha256:dcadea25f8b10026c9242f00d966e51563ef3adaee5d25cc9d2ae416835980c6 AS deno
 
-FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 # OCI image labels (recognized by GHCR / Docker Hub for source linking)
 LABEL org.opencontainers.image.source="https://github.com/iBRHooM/media-dl-bot"
